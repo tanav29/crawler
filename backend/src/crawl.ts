@@ -13,37 +13,42 @@ export interface SearchIndex {
   [normalizedUrl: string]: PageInfo;
 }
 
-export const DEFAULT_CRAWL_LIMIT = 1000;
-export const MAX_CRAWL_LIMIT = 1000;
+export const MAX_CRAWL_LIMIT = 10_000;
+export const DEFAULT_CRAWL_LIMIT = MAX_CRAWL_LIMIT;
 
 export function validLimit(limit: unknown): limit is number {
   return typeof limit === "number" && Number.isInteger(limit) && limit > 0 && limit <= MAX_CRAWL_LIMIT;
 }
 
-export function normalizeURL(url: string): string {
-  const urlObj = new URL(url);
+export function normalizeURL(url: string | URL): string {
+  const urlObj = typeof url === "string" ? new URL(url) : url;
   return urlObj.host + urlObj.pathname.replace(/\/$/, "") + urlObj.search;
 }
 
-export async function getPageTitle(htmlBody: string): Promise<string> {
+function readTitle(rewriter: HTMLRewriter) {
   let title = "";
-  new HTMLRewriter()
-    .on("title", {
-      text(text) {
-        title += text.text;
-      },
-    })
-    .transform(htmlBody);
-  return decodeHTML(title).trim() || "Untitled";
+  rewriter.on("title", {
+    text(text) {
+      title += text.text;
+    },
+  });
+  return () => decodeHTML(title).trim() || "Untitled";
 }
 
-export function getPageMetadata(html: string, pageURL: string): Pick<PageInfo, "description" | "favicon" | "siteName"> {
+export async function getPageTitle(htmlBody: string): Promise<string> {
+  const rewriter = new HTMLRewriter();
+  const title = readTitle(rewriter);
+  rewriter.transform(htmlBody);
+  return title();
+}
+
+function readMetadata(rewriter: HTMLRewriter, pageURL: string) {
   let description: string | null = null;
   let ogDescription: string | null = null;
   let siteName: string | null = null;
   let icon: string | null = null;
   let base: string | null = null;
-  new HTMLRewriter()
+  rewriter
     .on("base[href]", { element(el) { base ??= decodeHTMLAttribute(el.getAttribute("href") ?? "").trim(); } })
     .on("meta", { element(el) {
       const name = (el.getAttribute("name") ?? el.getAttribute("property") ?? "").toLowerCase();
@@ -56,14 +61,22 @@ export function getPageMetadata(html: string, pageURL: string): Pick<PageInfo, "
     .on("link[rel][href]", { element(el) {
       const rel = (el.getAttribute("rel") ?? "").toLowerCase().split(/\s+/);
       if (rel.includes("icon")) icon ??= decodeHTMLAttribute(el.getAttribute("href") ?? "").trim();
-    } })
-    .transform(html);
-  const baseURL = base ? webURL(base, pageURL)?.href ?? pageURL : pageURL;
-  return {
-    description: description ?? ogDescription,
-    favicon: icon ? webURL(icon, baseURL)?.href ?? null : new URL("/favicon.ico", pageURL).href,
-    siteName,
+    } });
+  return (): Pick<PageInfo, "description" | "favicon" | "siteName"> => {
+    const baseURL = base ? webURL(base, pageURL)?.href ?? pageURL : pageURL;
+    return {
+      description: description ?? ogDescription,
+      favicon: icon ? webURL(icon, baseURL)?.href ?? null : new URL("/favicon.ico", pageURL).href,
+      siteName,
+    };
   };
+}
+
+export function getPageMetadata(html: string, pageURL: string): Pick<PageInfo, "description" | "favicon" | "siteName"> {
+  const rewriter = new HTMLRewriter();
+  const metadata = readMetadata(rewriter, pageURL);
+  rewriter.transform(html);
+  return metadata();
 }
 
 export function webURL(input: string, base?: string): URL | null {
@@ -75,19 +88,24 @@ export function webURL(input: string, base?: string): URL | null {
   return url;
 }
 
-export async function getURLsFromHTML(htmlBody: string, baseURL: string) {
-  const urls: string[] = [];
-  new HTMLRewriter()
-    .on("a[href]", {
-      element(el) {
-        const href = decodeHTMLAttribute(el.getAttribute("href") ?? "").trim();
-        if (!href || href.startsWith("#")) return;
-        const url = webURL(href, baseURL);
-        if (url) urls.push(url.href);
-      },
-    })
-    .transform(htmlBody);
+function readLinks(rewriter: HTMLRewriter, baseURL: string) {
+  const urls: URL[] = [];
+  rewriter.on("a[href]", {
+    element(el) {
+      const href = decodeHTMLAttribute(el.getAttribute("href") ?? "").trim();
+      if (!href || href.startsWith("#")) return;
+      const url = webURL(href, baseURL);
+      if (url) urls.push(url);
+    },
+  });
   return urls;
+}
+
+export async function getURLsFromHTML(htmlBody: string, baseURL: string) {
+  const rewriter = new HTMLRewriter();
+  const urls = readLinks(rewriter, baseURL);
+  rewriter.transform(htmlBody);
+  return urls.map((url) => url.href);
 }
 
 const MAX_HTML_BYTES = 5 * 1024 * 1024;
@@ -122,11 +140,16 @@ async function fetchPage(start: URL) {
         html += decoder.decode(chunk, { stream: true });
       }
       html += decoder.decode();
+      const rewriter = new HTMLRewriter();
+      const title = readTitle(rewriter);
+      const metadata = readMetadata(rewriter, url.href);
+      const links = readLinks(rewriter, url.href);
+      rewriter.transform(html);
       return {
-        url: url.href,
-        title: await getPageTitle(html),
-        ...getPageMetadata(html, url.href),
-        links: await getURLsFromHTML(html, url.href),
+        url,
+        title: title(),
+        ...metadata(),
+        links,
       };
     }
   } catch (error) {
@@ -153,7 +176,7 @@ export async function crawlPage(
   const counts = new Map<string, number>();
   const maxAttempts = Math.max(10, limit * 3);
   function enqueue(url: URL) {
-    const key = normalizeURL(url.href);
+    const key = normalizeURL(url);
     if (Object.hasOwn(pages, key)) {
       pages[key]!.count++;
     } else if (counts.has(key)) {
@@ -178,16 +201,15 @@ export async function crawlPage(
         const result = await fetchPage(target);
         if (!result) return;
         const key = normalizeURL(result.url);
-        const count = counts.get(normalizeURL(target.href))!;
+        const count = counts.get(normalizeURL(target))!;
         if (Object.hasOwn(pages, key)) {
           pages[key]!.count += count;
           return;
         }
-        pages[key] = { url: result.url, title: result.title, description: result.description, favicon: result.favicon, siteName: result.siteName, count };
+        pages[key] = { url: result.url.href, title: result.title, description: result.description, favicon: result.favicon, siteName: result.siteName, count };
         remaining--;
         onProgress?.(limit - remaining);
-        for (const link of result.links) {
-          const next = new URL(link);
+        for (const next of result.links) {
           if (next.origin === base.origin) enqueue(next);
         }
       })();

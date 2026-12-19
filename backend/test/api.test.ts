@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createClient } from "../lib/prisma";
+import { saveCrawl } from "../lib/db";
 import { createApp } from "../src/app";
 
 const dir = mkdtempSync(join(tmpdir(), "crawler-"));
@@ -65,7 +66,7 @@ test("invalid URLs, limits and search parameters return client errors", async ()
   expect(plain.status).toBe(415);
   for (const body of [
     null, { url: 1 }, { url: "httpxyz" }, { url: "ftp://example.org" },
-    { url, limit: 1.5 }, { url, limit: 0 }, { url, limit: 1001 },
+    { url, limit: 1.5 }, { url, limit: 0 }, { url, limit: 10_001 },
   ]) {
     expect((await crawl(body)).status).toBe(400);
   }
@@ -91,7 +92,7 @@ test("a failed start can be retried and a repeat crawl updates searchable titles
   expect(await (await app.request("/done")).json()).toEqual({ data: [] });
 
   title = "First title";
-  expect(await (await crawl({ url })).json()).toMatchObject({ success: true, pagesCount: 1 });
+  expect(await (await crawl({ url, limit: 10_000 })).json()).toMatchObject({ success: true, pagesCount: 1 });
   title = "Second title";
   description = "Updated description";
   expect((await crawl({ url })).status).toBe(200);
@@ -99,6 +100,44 @@ test("a failed start can be retried and a repeat crawl updates searchable titles
   expect(await (await app.request("/search?q=second")).json()).toMatchObject([{ url, title, description, favicon: url + "icon.png", siteName: "Test site" }]);
   expect(await (await app.request("/search?q=%25")).json()).toEqual([]);
   expect(await (await app.request("/done")).json()).toMatchObject({ data: [{ url }] });
+});
+
+test("page batches preserve existing records and roll back together on failure", async () => {
+  const siteUrl = "https://batch.example/";
+  const pages = Array.from({ length: 101 }, (_, i) => ({
+    url: siteUrl + i,
+    title: `Original page ${i}`,
+    description: "Original description",
+    favicon: null,
+    siteName: null,
+    count: 1,
+  }));
+  await saveCrawl(prisma, siteUrl, pages);
+  expect(await prisma.crawledPage.count({ where: { siteUrl } })).toBe(101);
+  const first = await prisma.crawledPage.findUniqueOrThrow({ where: { url: siteUrl + "0" } });
+  const last = await prisma.crawledPage.findUniqueOrThrow({ where: { url: siteUrl + "100" } });
+  const site = await prisma.crawledSite.findUniqueOrThrow({ where: { url: siteUrl } });
+  const updated = pages.map((page) => ({ ...page, title: "Updated 'title'", description: null }));
+
+  await prisma.$executeRaw`
+    CREATE TRIGGER reject_batch_update BEFORE UPDATE ON "CrawledPage"
+    WHEN NEW."url" = 'https://batch.example/100'
+    BEGIN SELECT RAISE(ABORT, 'test batch failure'); END
+  `;
+  try {
+    await expect(saveCrawl(prisma, siteUrl, updated)).rejects.toThrow();
+    expect(await prisma.crawledSite.findUnique({ where: { url: siteUrl } })).toEqual(site);
+    expect(await prisma.crawledPage.findUnique({ where: { url: first.url } })).toEqual(first);
+  } finally {
+    await prisma.$executeRaw`DROP TRIGGER reject_batch_update`;
+  }
+
+  await saveCrawl(prisma, siteUrl, updated);
+  for (const page of [first, last]) {
+    expect(await prisma.crawledPage.findUnique({ where: { url: page.url } })).toMatchObject({
+      id: page.id, siteUrl, title: "Updated 'title'", description: null, createdAt: page.createdAt,
+    });
+  }
 });
 
 test("search paginates equal titles without repeats and reports the last page", async () => {

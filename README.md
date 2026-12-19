@@ -69,16 +69,20 @@ by discovery count and then title. Web crawls leave both files alone.
 - Start with the final HTTP or HTTPS URL. Links and redirects must stay on the
   same origin, including scheme and port. For example, use the HTTPS URL if
   the HTTP site redirects to HTTPS.
-- The limit counts distinct HTML pages. It defaults to 1,000 and accepts integers
-  from 1 to 1,000. The crawler fetches up to ten pages at once, starting another as soon as a slot opens, and queues at
-  most three times the limit, with a minimum budget of ten URLs.
+- The limit counts distinct HTML pages. It defaults to 10,000 and accepts
+  integers from 1 to 10,000. The crawler fetches up to ten pages at once,
+  starting another as soon as a slot opens, and queues at most three times
+  the limit, with a minimum budget of ten URLs.
 - Each fetch allows 15 seconds and up to five redirects. The crawler skips
   non-HTML responses, HTTP errors, and HTML over 5 MiB. It reads the returned
   HTML without executing JavaScript.
 - URL fragments are ignored. Query strings are retained. A trailing slash
   is ignored for deduplication but preserved when resolving relative links.
+- The crawler writes up to 100 pages per SQLite statement and commits the full
+  crawl in one transaction.
 - Repeating a crawl refreshes metadata for pages it reaches. Older pages remain
-  searchable; recrawl them to populate metadata added to the index. A crawl with no usable HTML leaves the index unchanged.
+  searchable; recrawl them to populate metadata added to the index. A crawl
+  with no usable HTML leaves the index unchanged.
 - Use this tool locally with trusted input and sites you have permission to
   crawl. The API has no authentication and can request addresses reachable
   from your machine. The crawler does not check `robots.txt` or enforce site
