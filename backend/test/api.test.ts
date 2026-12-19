@@ -54,12 +54,13 @@ test("invalid URLs, limits and search parameters return client errors", async ()
 
 test("a failed start can be retried and a repeat crawl updates searchable titles", async () => {
   let title = "";
+  let description = "First description";
   using site = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch() {
       return title
-        ? new Response(`<title>${title}</title>`, { headers: { "Content-Type": "text/html" } })
+        ? new Response(`<title>${title}</title><meta name="description" content="${description}"><link rel="icon" href="/icon.png"><meta property="og:site_name" content="Test site">`, { headers: { "Content-Type": "text/html" } })
         : new Response(null, { status: 503 });
     },
   });
@@ -70,9 +71,10 @@ test("a failed start can be retried and a repeat crawl updates searchable titles
   title = "First title";
   expect(await (await crawl({ url })).json()).toMatchObject({ success: true, pagesCount: 1 });
   title = "Second title";
+  description = "Updated description";
   expect((await crawl({ url })).status).toBe(200);
   expect(await (await app.request("/search?q=first")).json()).toEqual([]);
-  expect(await (await app.request("/search?q=second")).json()).toMatchObject([{ url, title }]);
+  expect(await (await app.request("/search?q=second")).json()).toMatchObject([{ url, title, description, favicon: url + "icon.png", siteName: "Test site" }]);
   expect(await (await app.request("/search?q=%25")).json()).toEqual([]);
   expect(await (await app.request("/done")).json()).toMatchObject({ data: [{ url }] });
 });
@@ -99,4 +101,53 @@ test("search paginates equal titles without repeats and reports the last page", 
   expect(results).toHaveLength(10);
   expect(results[0]?.url).toBe(site.url.href);
   expect(await last.json()).toMatchObject([{ url: site.url.href + "9" }]);
+});
+
+
+test("streams crawl progress before the crawl completes", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  using site = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      if (new URL(req.url).pathname === "/slow") await gate;
+      return new Response(new URL(req.url).pathname === "/" ? '<title>Root</title><a href="/slow">next</a>' : '<title>Slow</title>',
+        { headers: { "Content-Type": "text/html" } });
+    },
+  });
+  const response = await app.request("/crawl", {
+    method: "POST", headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+    body: JSON.stringify({ url: site.url.href, limit: 2 }),
+  });
+  expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (!text.includes('"pagesCount":1')) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error("Stream ended before progress");
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    expect(text).toContain('"type":"progress"');
+    expect(text).not.toContain('"type":"complete"');
+  } finally { release(); }
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    text += decoder.decode(chunk.value, { stream: true });
+  }
+  const events = text.trim().split("\n").map((line) => JSON.parse(line));
+  expect(events).toContainEqual({ type: "progress", pagesCount: 2 });
+  expect(events.at(-1)).toMatchObject({ type: "complete", pagesCount: 2, success: true });
+});
+
+test("streams an error when no pages can be crawled", async () => {
+  using site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null, { status: 503 }) });
+  const response = await app.request("/crawl", {
+    method: "POST", headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+    body: JSON.stringify({ url: site.url.href }),
+  });
+  const events = (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+  expect(events.at(-1)).toMatchObject({ type: "error", error: "No HTML pages found. Check the URL and try again." });
 });

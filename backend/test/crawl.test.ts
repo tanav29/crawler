@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { crawlPage, normalizeURL, getPageTitle, getURLsFromHTML } from "../src/crawl";
+import { crawlPage, normalizeURL, getPageTitle, getURLsFromHTML, getPageMetadata } from "../src/crawl";
 
 test("decode HTML references in titles and links before indexing", async () => {
   const html = '<title> Q &amp; A </title><a href="?a=1&amp;b=2">Query</a>';
@@ -160,4 +160,48 @@ test("resolve document-relative links and ignore broken or non-web links", async
     "https://blog.tanav.dev/book/chapter",
     "https://blog.tanav.dev/index.html",
   ]);
+});
+
+
+test("extracts metadata with fallbacks and resolves icon URLs", () => {
+  const html = `<base href="/assets/"><meta property="og:description" content="Fallback &amp; more"><meta name="description" content="A &amp; B"><meta property="og:site_name" content="Example"><link rel="shortcut icon" href="icon.png?x=1&amp;y=2">`;
+  expect(getPageMetadata(html, "https://example.org/page")).toEqual({
+    description: "A & B", favicon: "https://example.org/assets/icon.png?x=1&y=2", siteName: "Example",
+  });
+  expect(getPageMetadata('<meta property="og:description" content="Fallback">', "https://example.org/page")).toEqual({
+    description: "Fallback", favicon: "https://example.org/favicon.ico", siteName: null,
+  });
+  expect(getPageMetadata('<link rel="icon" href="javascript:alert(1)">', "https://example.org/").favicon).toBeNull();
+});
+
+
+test("starts newly discovered pages without waiting for slow requests", async () => {
+  let releaseSlow!: () => void;
+  const slow = new Promise<void>((resolve) => { releaseSlow = resolve; });
+  let signalNext!: () => void;
+  const nextStarted = new Promise<void>((resolve) => { signalNext = resolve; });
+  let active = 0;
+  let peak = 0;
+  using site = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        if (path === "/") return new Response(Array.from({ length: 10 }, (_, i) => `<a href="/${i}">link</a>`).join(""), { headers: { "Content-Type": "text/html" } });
+        if (path === "/0") return new Response('<a href="/next">next</a>', { headers: { "Content-Type": "text/html" } });
+        if (path === "/next") signalNext();
+        else await slow;
+        return new Response("<title>Page</title>", { headers: { "Content-Type": "text/html" } });
+      } finally { active--; }
+    },
+  });
+  const crawl = crawlPage(site.url.href, site.url.href, {}, 12);
+  try {
+    const started = await Promise.race([nextStarted.then(() => true), Bun.sleep(2000).then(() => false)]);
+    expect(started).toBe(true);
+  } finally { releaseSlow(); }
+  expect(Object.keys(await crawl)).toHaveLength(12);
+  expect(peak).toBeLessThanOrEqual(10);
 });

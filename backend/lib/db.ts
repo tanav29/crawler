@@ -10,11 +10,11 @@ export async function saveCrawl(prisma: PrismaClient, siteUrl: string, pages: Pa
       create: { url: siteUrl },
       update: { updatedAt: new Date() },
     }),
-    ...pages.map(({ url, title }) =>
+    ...pages.map(({ url, title, description, favicon, siteName }) =>
       prisma.crawledPage.upsert({
         where: { url },
-        create: { url, siteUrl, title },
-        update: { title },
+        create: { url, siteUrl, title, description, favicon, siteName },
+        update: { title, description, favicon, siteName },
       })
     ),
   ]);

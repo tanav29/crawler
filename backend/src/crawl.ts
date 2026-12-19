@@ -4,13 +4,16 @@ export interface PageInfo {
   url: string;
   title: string;
   count: number;
+  description: string | null;
+  favicon: string | null;
+  siteName: string | null;
 }
 
 export interface SearchIndex {
   [normalizedUrl: string]: PageInfo;
 }
 
-export const DEFAULT_CRAWL_LIMIT = 100;
+export const DEFAULT_CRAWL_LIMIT = 1000;
 export const MAX_CRAWL_LIMIT = 1000;
 
 export function validLimit(limit: unknown): limit is number {
@@ -32,6 +35,35 @@ export async function getPageTitle(htmlBody: string): Promise<string> {
     })
     .transform(htmlBody);
   return decodeHTML(title).trim() || "Untitled";
+}
+
+export function getPageMetadata(html: string, pageURL: string): Pick<PageInfo, "description" | "favicon" | "siteName"> {
+  let description: string | null = null;
+  let ogDescription: string | null = null;
+  let siteName: string | null = null;
+  let icon: string | null = null;
+  let base: string | null = null;
+  new HTMLRewriter()
+    .on("base[href]", { element(el) { base ??= decodeHTMLAttribute(el.getAttribute("href") ?? "").trim(); } })
+    .on("meta", { element(el) {
+      const name = (el.getAttribute("name") ?? el.getAttribute("property") ?? "").toLowerCase();
+      const content = decodeHTMLAttribute(el.getAttribute("content") ?? "").trim();
+      if (!content) return;
+      if (name === "description") description ??= content;
+      if (name === "og:description") ogDescription ??= content;
+      if (name === "og:site_name") siteName ??= content;
+    } })
+    .on("link[rel][href]", { element(el) {
+      const rel = (el.getAttribute("rel") ?? "").toLowerCase().split(/\s+/);
+      if (rel.includes("icon")) icon ??= decodeHTMLAttribute(el.getAttribute("href") ?? "").trim();
+    } })
+    .transform(html);
+  const baseURL = base ? webURL(base, pageURL)?.href ?? pageURL : pageURL;
+  return {
+    description: description ?? ogDescription,
+    favicon: icon ? webURL(icon, baseURL)?.href ?? null : new URL("/favicon.ico", pageURL).href,
+    siteName,
+  };
 }
 
 export function webURL(input: string, base?: string): URL | null {
@@ -93,6 +125,7 @@ async function fetchPage(start: URL) {
       return {
         url: url.href,
         title: await getPageTitle(html),
+        ...getPageMetadata(html, url.href),
         links: await getURLsFromHTML(html, url.href),
       };
     }
@@ -107,6 +140,7 @@ export async function crawlPage(
   currentURL: string,
   pages: SearchIndex,
   limit = DEFAULT_CRAWL_LIMIT,
+  onProgress?: (pagesCount: number) => void,
 ): Promise<SearchIndex> {
   const base = webURL(baseURL);
   const start = webURL(currentURL);
@@ -133,25 +167,34 @@ export async function crawlPage(
   enqueue(start);
   let remaining = limit - Object.keys(pages).length;
   let cursor = 0;
-  while (cursor < queue.length && remaining > 0) {
-    const batch = queue.slice(cursor, cursor + Math.min(4, remaining));
-    cursor += batch.length;
-    const results = await Promise.all(batch.map(fetchPage));
-    for (const [index, result] of results.entries()) {
-      if (!result) continue;
-      const key = normalizeURL(result.url);
-      const count = counts.get(normalizeURL(batch[index]!.href))!;
-      if (Object.hasOwn(pages, key)) {
-        pages[key]!.count += count;
-        continue;
-      }
-      pages[key] = { url: result.url, title: result.title, count };
-      remaining--;
-      for (const link of result.links) {
-        const next = new URL(link);
-        if (next.origin === base.origin) enqueue(next);
-      }
+  const inFlight = new Set<Promise<void>>();
+  const concurrency = 10;
+  while ((cursor < queue.length && remaining > 0) || inFlight.size > 0) {
+    // Each request reserves a page slot until it succeeds, fails, or redirects
+    // to an already indexed page. Refill immediately as requests finish.
+    while (cursor < queue.length && inFlight.size < concurrency && inFlight.size < remaining) {
+      const target = queue[cursor++]!;
+      const task = (async () => {
+        const result = await fetchPage(target);
+        if (!result) return;
+        const key = normalizeURL(result.url);
+        const count = counts.get(normalizeURL(target.href))!;
+        if (Object.hasOwn(pages, key)) {
+          pages[key]!.count += count;
+          return;
+        }
+        pages[key] = { url: result.url, title: result.title, description: result.description, favicon: result.favicon, siteName: result.siteName, count };
+        remaining--;
+        onProgress?.(limit - remaining);
+        for (const link of result.links) {
+          const next = new URL(link);
+          if (next.origin === base.origin) enqueue(next);
+        }
+      })();
+      inFlight.add(task);
+      void task.then(() => inFlight.delete(task), () => inFlight.delete(task));
     }
+    if (inFlight.size) await Promise.race(inFlight);
   }
   return pages;
 }

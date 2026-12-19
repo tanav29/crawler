@@ -41,16 +41,48 @@ export function createApp(prisma: PrismaClient) {
     }
 
     const start = performance.now();
-    const pages = Object.values(await crawlPage(url.href, url.href, {}, limit));
-    if (!pages.length) {
-      return c.json({ error: "No HTML pages found. Check the URL and try again." }, 502);
+    const runCrawl = async (onProgress?: (pagesCount: number) => void) => {
+      const pages = Object.values(await crawlPage(url.href, url.href, {}, limit, onProgress));
+      if (!pages.length) throw new Error("No HTML pages found. Check the URL and try again.");
+      await saveCrawl(prisma, url.href, pages);
+      return {
+        success: true,
+        pagesCount: pages.length,
+        timeTaken: ((performance.now() - start) / 1000).toFixed(2),
+      };
+    };
+
+    if (c.req.header("accept")?.includes("application/x-ndjson")) {
+      const encoder = new TextEncoder();
+      let cancelled = false;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const send = (event: object) => {
+            if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+          };
+          send({ type: "progress", pagesCount: 0 });
+          void runCrawl((pagesCount) => send({ type: "progress", pagesCount }))
+            .then((result) => send({ type: "complete", ...result }))
+            .catch((error: unknown) => {
+              const message = error instanceof Error && error.message.startsWith("No HTML pages found")
+                ? error.message : "Unable to access the crawl index";
+              send({ type: "error", error: message });
+            })
+            .finally(() => { if (!cancelled) controller.close(); });
+        },
+        cancel() { cancelled = true; },
+      });
+      return new Response(stream, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache" } });
     }
-    await saveCrawl(prisma, url.href, pages);
-    return c.json({
-      success: true,
-      pagesCount: pages.length,
-      timeTaken: ((performance.now() - start) / 1000).toFixed(2),
-    });
+
+    try {
+      return c.json(await runCrawl());
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("No HTML pages found")) {
+        return c.json({ error: error.message }, 502);
+      }
+      throw error;
+    }
   });
 
   app.get("/done", async (c) => c.json({ data: await listSites(prisma) }));

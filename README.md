@@ -1,7 +1,7 @@
 # Web Crawler
 
 Crawl a site and search its page titles from a React app or the command line.
-Bun fetches HTML and extracts titles and links. The Hono API and the CLI share
+Bun fetches HTML and extracts titles, descriptions, favicons, site names, and links. The Hono API and the CLI share
 a SQLite index through Prisma. The CLI also exports the most recent crawl as JSON.
 
 ## Run locally
@@ -58,7 +58,7 @@ CLI crawl updates SQLite and replaces two files in the working directory.
 
 | File | Contents |
 | --- | --- |
-| `report.json` | Pages keyed by normalized URL, with `url`, `title`, and a discovery count |
+| `report.json` | Pages keyed by normalized URL, with `url`, `title`, metadata, and a discovery count |
 | `titles.json` | One URL per title. The last page wins when titles repeat. |
 
 `bun run search` reads only `report.json` and shows up to ten matches, ordered
@@ -69,16 +69,16 @@ by discovery count and then title. Web crawls leave both files alone.
 - Start with the final HTTP or HTTPS URL. Links and redirects must stay on the
   same origin, including scheme and port. For example, use the HTTPS URL if
   the HTTP site redirects to HTTPS.
-- The limit counts distinct HTML pages. It defaults to 100 and accepts integers
-  from 1 to 1,000. The crawler fetches up to four pages at once and queues at
+- The limit counts distinct HTML pages. It defaults to 1,000 and accepts integers
+  from 1 to 1,000. The crawler fetches up to ten pages at once, starting another as soon as a slot opens, and queues at
   most three times the limit, with a minimum budget of ten URLs.
 - Each fetch allows 15 seconds and up to five redirects. The crawler skips
   non-HTML responses, HTTP errors, and HTML over 5 MiB. It reads the returned
   HTML without executing JavaScript.
 - URL fragments are ignored. Query strings are retained. A trailing slash
   is ignored for deduplication but preserved when resolving relative links.
-- Repeating a crawl refreshes titles for pages it reaches. Older pages remain
-  searchable. A crawl with no usable HTML leaves the index unchanged.
+- Repeating a crawl refreshes metadata for pages it reaches. Older pages remain
+  searchable; recrawl them to populate metadata added to the index. A crawl with no usable HTML leaves the index unchanged.
 - Use this tool locally with trusted input and sites you have permission to
   crawl. The API has no authentication and can request addresses reachable
   from your machine. The crawler does not check `robots.txt` or enforce site
@@ -92,8 +92,13 @@ and strips the `/api` prefix. The following paths are for direct API calls.
 | Request | Behavior |
 | --- | --- |
 | `POST /crawl` | Send JSON with a required `url` and optional `limit`. Waits for the crawl and returns `success`, `pagesCount`, and `timeTaken` in seconds. |
-| `GET /search?q=example&p=1` | Matches a literal title substring, ignoring ASCII case. Returns an array ordered by title and URL. Pages start at 1. The `X-Has-More` header indicates another page. |
+| `GET /search?q=example&p=1` | Matches a literal title substring, ignoring ASCII case. Returns an array including page metadata, ordered by title and URL. Pages start at 1. The `X-Has-More` header indicates another page. |
 | `GET /done` | Returns `{ "data": [...] }` with successfully indexed starting URLs, most recently updated first. |
+
+To receive live progress, send `Accept: application/x-ndjson` with `POST /crawl`.
+The response streams newline-delimited JSON events: `progress` with `pagesCount`,
+then `complete` with the crawl result, or `error` with a message. Without that
+header, the endpoint retains its standard JSON response.
 
 Example request body for `POST /crawl` with `Content-Type: application/json`
 

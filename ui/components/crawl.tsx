@@ -5,9 +5,10 @@ import { crawlSite } from "../src/api";
 
 export default function Crawl() {
   const [url, setUrl] = useState("");
+  const [pagesCount, setPagesCount] = useState(0);
   const client = useQueryClient();
   const crawl = useMutation({
-    mutationFn: crawlSite,
+    mutationFn: (value: string) => crawlSite(value, setPagesCount),
     onSuccess: () => {
       setUrl("");
       void client.invalidateQueries({ queryKey: ["sites"] });
@@ -19,6 +20,7 @@ export default function Crawl() {
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        setPagesCount(0);
         crawl.mutate(url.trim());
       }}>
       <label htmlFor="url" className="text-sm font-medium">Website URL</label>
@@ -44,6 +46,14 @@ export default function Crawl() {
           {crawl.isPending ? "Crawling" : "Crawl"}
         </button>
       </div>
+      {crawl.isPending && (
+        <div className="mt-3">
+          <p id="crawl-progress-label" className="mb-1 text-sm text-neutral-600" role="status">
+            Crawled {pagesCount} {pagesCount === 1 ? "page" : "pages"}?
+          </p>
+          <progress aria-labelledby="crawl-progress-label" className="h-2 w-full accent-neutral-900" />
+        </div>
+      )}
       {crawl.error && <p role="alert" className="mt-2 text-sm text-red-700">{crawl.error.message}</p>}
       {crawl.data && (
         <p role="status" className="mt-2 text-sm text-green-800">

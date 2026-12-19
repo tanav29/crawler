@@ -10,7 +10,7 @@
     "search": "bun cli/search.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "db:setup": "bun run db:generate && bunx --bun prisma migrate deploy",
+    "db:sync": "bun run db:migrate && bun run db:generate",
     "db:migrate": "bunx --bun prisma migrate dev",
     "db:generate": "bunx --bun prisma generate"
   },

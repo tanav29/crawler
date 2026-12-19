@@ -22,6 +22,9 @@ model CrawledPage {
   url       String       @unique
   siteUrl   String
   title     String
+  description String?
+  favicon     String?
+  siteName    String?
   site      CrawledSite  @relation(fields: [siteUrl], references: [url], onDelete: Cascade)
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
