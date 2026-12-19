@@ -1,70 +1,55 @@
-import { Bot, CheckCircle2Icon, Loader2 } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Loader2 } from "lucide-react";
 import { useState } from "react";
+import { crawlSite } from "../src/api";
 
 export default function Crawl() {
   const [url, setUrl] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{
-    success: boolean;
-    pagesCount: number;
-    timeTaken: string;
-  } | null>(null);
-
-  function crawl() {
-    setLoading(true);
-    fetch("http://localhost:3000/crawl", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        url,
-      }),
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        setResult(data);
-        setLoading(false);
-      });
-  }
+  const client = useQueryClient();
+  const crawl = useMutation({
+    mutationFn: crawlSite,
+    onSuccess: () => {
+      setUrl("");
+      void client.invalidateQueries({ queryKey: ["sites"] });
+      void client.invalidateQueries({ queryKey: ["search"] });
+    },
+  });
 
   return (
-    <div className="flex items-center justify-center px-4 py-2 w-full border border-neutral-300 rounded-full">
-      {loading ? (
-        <p className="text-md flex items-center justify-center gap-2">
-          <Loader2 className="w-4 h-4 animate-spin" />
-          crawling
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        crawl.mutate(url.trim());
+      }}>
+      <label htmlFor="url" className="text-sm font-medium">Website URL</label>
+      <div className="mt-2 flex gap-2 items-center rounded-lg border border-neutral-300 px-3 py-2 focus-within:border-neutral-600">
+        <input
+          id="url"
+          type="url"
+          required
+          value={url}
+          disabled={crawl.isPending}
+          onChange={(event) => {
+            setUrl(event.target.value);
+            crawl.reset();
+          }}
+          placeholder="https://example.com"
+          className="min-w-0 flex-1 outline-none text-sm"
+        />
+        <button
+          type="submit"
+          disabled={!url.trim() || crawl.isPending}
+          className="flex items-center gap-2 rounded-md bg-neutral-900 px-3 py-1.5 text-sm font-medium text-white cursor-pointer disabled:opacity-50 disabled:cursor-default">
+          {crawl.isPending && <Loader2 aria-hidden className="size-4 animate-spin" />}
+          {crawl.isPending ? "Crawling" : "Crawl"}
+        </button>
+      </div>
+      {crawl.error && <p role="alert" className="mt-2 text-sm text-red-700">{crawl.error.message}</p>}
+      {crawl.data && (
+        <p role="status" className="mt-2 text-sm text-green-800">
+          Indexed {crawl.data.pagesCount} {crawl.data.pagesCount === 1 ? "page" : "pages"} in {crawl.data.timeTaken}s.
         </p>
-      ) : (
-        <>
-          {result && result.success ? (
-            <p className="text-md text-neutral-500 mt-2 flex items-center justify-center gap-2">
-              <CheckCircle2Icon className="w-4" />
-              scraped {result.pagesCount} pages in {result.timeTaken}s
-            </p>
-          ) : (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                crawl();
-              }}
-              className="flex items-center justify-center w-full">
-              <input
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                type="text"
-                placeholder="url"
-                className="outline-none text-md w-full"
-              />
-              <button
-                type="submit"
-                className="text-md text-neutral-600 hover:text-neutral-900 cursor-pointer flex gap-1 items-center justify-center">
-                Scrape
-              </button>
-            </form>
-          )}
-        </>
       )}
-    </div>
+    </form>
   );
 }

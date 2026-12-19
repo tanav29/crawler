@@ -1,176 +1,130 @@
 # Web Crawler
 
-![screenrecording-2025-12-05_20-19-44-ezgif com-video-to-gif-converter](https://github.com/user-attachments/assets/9da7b9b3-c11f-4041-9df1-a050641c3596)
+Crawl a site and search its page titles from a React app or the command line.
+Bun fetches HTML and extracts titles and links. The Hono API and the CLI share
+a SQLite index through Prisma. The CLI also exports the most recent crawl as JSON.
 
-A fast and efficient web crawler built with Bun and TypeScript that can crawl websites and perform Google-like search on the crawled content.
+## Run locally
 
-## Features
+Install [Bun](https://bun.sh/) and [Node.js](https://nodejs.org/) for the Vite
+toolchain. The commands below were tested with Bun 1.4.2 and Node.js 24.
+Run each terminal from the repository root. The backend and UI have separate
+dependencies and lockfiles.
 
-- 🚀 **Fast crawling** using Bun's high-performance runtime
-- 🔍 **Built-in search** functionality to find pages by title
-- 📊 **Detailed reporting** with page counts and performance metrics
-- 🎯 **Configurable limits** to control crawl depth
-- 📁 **JSON export** of crawled data for further analysis
-- 🧪 **Comprehensive tests** ensuring reliability
+**Terminal 1 — API**
 
-## Installation
-
-Make sure you have [Bun](https://bun.sh/) installed on your system.
-
-```bash
-# Clone the repository
-git clone https://github.com/thetanav/crawler.git
-cd crawler
-
-# Install dependencies
-bun install
+```sh
+cd backend
+bun install --frozen-lockfile
+bun run db:setup
+bun run start
 ```
 
-## Usage
+`db:setup` generates the Prisma client and applies pending migrations to
+`backend/dev.db`. No separate database server or environment file is needed.
+Back up an existing database before applying migrations. If you still have
+the original `Site` and `Page` tables, the older `20260106101227_new`
+migration drops them.
 
-### Basic Crawling
+**Terminal 2 — UI**
 
-Crawl a website and save the results:
-
-```bash
-bun run index.ts https://example.com
+```sh
+cd ui
+bun install --frozen-lockfile
+bun run dev
 ```
 
-This will crawl up to 100 pages by default and generate:
+Open [localhost:5173](http://localhost:5173) or the URL Vite prints. Enter
+`https://example.com/`, select **Crawl**, then search for `Example`. The UI
+shows up to ten results per page. Searches cover all sites in the index.
 
-- `report.json`: Detailed crawl data
-- `titles.json`: Title-to-URL mapping
+For development, use `bun run dev` in `backend` to restart the API on changes.
+After changing the Prisma schema, run `bun run db:migrate` to create a migration
+and `bun run db:generate` to refresh the client.
 
-### Crawling with Custom Limit
+## Command line
 
-Limit the number of pages to crawl:
+After the backend setup, run these commands in `backend`. The API and UI
+can be stopped.
 
-```bash
-bun run index.ts https://example.com --limit=50
+```sh
+bun run crawl https://example.com/ --limit=10
+bun run crawl https://example.com/ "Example Domain" --limit=10
+bun run search "Example"
 ```
 
-### Crawling and Searching
+The optional query after the URL searches the newly crawled pages. A successful
+CLI crawl updates SQLite and replaces two files in the working directory.
 
-Crawl a site and immediately search for content:
+| File | Contents |
+| --- | --- |
+| `report.json` | Pages keyed by normalized URL, with `url`, `title`, and a discovery count |
+| `titles.json` | One URL per title. The last page wins when titles repeat. |
 
-```bash
-bun run index.ts https://example.com "search query"
+`bun run search` reads only `report.json` and shows up to ten matches, ordered
+by discovery count and then title. Web crawls leave both files alone.
+
+## Crawl behavior
+
+- Start with the final HTTP or HTTPS URL. Links and redirects must stay on the
+  same origin, including scheme and port. For example, use the HTTPS URL if
+  the HTTP site redirects to HTTPS.
+- The limit counts distinct HTML pages. It defaults to 100 and accepts integers
+  from 1 to 1,000. The crawler fetches up to four pages at once and queues at
+  most three times the limit, with a minimum budget of ten URLs.
+- Each fetch allows 15 seconds and up to five redirects. The crawler skips
+  non-HTML responses, HTTP errors, and HTML over 5 MiB. It reads the returned
+  HTML without executing JavaScript.
+- URL fragments are ignored. Query strings are retained. A trailing slash
+  is ignored for deduplication but preserved when resolving relative links.
+- Repeating a crawl refreshes titles for pages it reaches. Older pages remain
+  searchable. A crawl with no usable HTML leaves the index unchanged.
+- Use this tool locally with trusted input and sites you have permission to
+  crawl. The API has no authentication and can request addresses reachable
+  from your machine. The crawler does not check `robots.txt` or enforce site
+  rate limits.
+
+## HTTP API
+
+The API listens on `http://127.0.0.1:3000`. Vite forwards `/api/*` to the API
+and strips the `/api` prefix. The following paths are for direct API calls.
+
+| Request | Behavior |
+| --- | --- |
+| `POST /crawl` | Send JSON with a required `url` and optional `limit`. Waits for the crawl and returns `success`, `pagesCount`, and `timeTaken` in seconds. |
+| `GET /search?q=example&p=1` | Matches a literal title substring, ignoring ASCII case. Returns an array ordered by title and URL. Pages start at 1. The `X-Has-More` header indicates another page. |
+| `GET /done` | Returns `{ "data": [...] }` with successfully indexed starting URLs, most recently updated first. |
+
+Example request body for `POST /crawl` with `Content-Type: application/json`
+
+```json
+{ "url": "https://example.com/", "limit": 10 }
 ```
 
-Example output:
+Invalid input returns HTTP 400, a missing or incorrect JSON content type
+returns 415, and a crawl with no usable HTML returns 502. The JSON `error`
+field contains the message.
 
-```
-🔍 Search results for "search query":
+## Checks
 
-────────────────────────────────────────────────────────────
+From `backend` after setup, run the type checker and tests. The tests use
+local HTTP fixtures and a temporary database.
 
-1. Page Title One
-   📎 https://example.com/page1
-   (Found 5 times)
-
-2. Page Title Two
-   📎 https://example.com/page2
-   (Found 3 times)
-
-────────────────────────────────────────────────────────────
-Total: 2 results
+```sh
+bun run typecheck
+bun test
 ```
 
-## Searching Crawled Data
+From `ui`, run the linter and production build.
 
-Start the web server to access the minimal, Google-inspired search interface:
-
-```bash
-bun run server
+```sh
+bun run lint
+bun run build
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
-
-### Features
-
-**Home Page:**
-- Clean, minimalist design
-- Quick search box
-- One-click site crawl button
-- Instant feedback on crawl status
-
-**Search Results:**
-- Fast, real-time search results
-- Google-like result cards with titles, URLs, and snippets
-- Clickable links to visit found pages
-- Mention count for relevance
-- Mobile-responsive design
-
-**Live Crawling:**
-- Enter any website URL
-- Crawl up to 100 pages instantly
-- Results available immediately for searching
-### 2. Command Line Search
-
-Search previously crawled data from the command line:
-
-```bash
-bun search.ts "your search query"
-```
-
-This requires that you have already run the crawler to generate `report.json`.
-
-## Design Philosophy
-
-The web UI is designed with simplicity in mind - inspired by Google's minimalist search interface:
-
-- **Clean & Fast** - No clutter, just search and results
-- **Intuitive** - Instantly familiar to anyone who's used a search engine
-- **Mobile-First** - Responsive design works great on any device
-- **Minimal Dependencies** - Built with Vite + React for blazing-fast performance
-
-## Development
-
-### Building the UI
-
-To rebuild the Vite app after making changes:
-
-```bash
-bun run ui:build
-```
-
-### Developing the UI
-
-To run the Vite dev server with hot reloading:
-
-```bash
-bun run ui:dev
-```
-
-Then access it at [http://localhost:5173](http://localhost:5173)
-
-### How the Web UI Works
-
-The web UI is built with **Vite + React** and communicates with the backend server via two APIs:
-
-1. **POST /api/crawl** - Starts a new crawl
-   - Sends domain URL and page limit
-   - Returns success/error status and page count
-   
-2. **GET /api/search** - Searches crawled pages
-   - Sends search query as URL parameter
-   - Returns matching pages sorted by relevance
-
-The server automatically caches crawled data in memory, so subsequent searches are instant.
-
-
-## Dependencies
-
-- **Bun**: Runtime and package manager
-- **TypeScript**: Type safety
-- **JSDOM**: HTML parsing and DOM manipulation
-- **React**: UI framework
-- **Vite**: Build tool and dev server
+The build writes static assets to `ui/dist`. See the [UI notes](ui/README.md)
+for proxy configuration.
 
 ## License
 
-This project is private and not licensed for public use.
-
----
-
-_~~~ Crawled boot.dev ~~~_
+This project is private and is not licensed for public use.

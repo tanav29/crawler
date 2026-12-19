@@ -1,3 +1,5 @@
+import { decodeHTML, decodeHTMLAttribute } from "entities";
+
 export interface PageInfo {
   url: string;
   title: string;
@@ -8,23 +10,16 @@ export interface SearchIndex {
   [normalizedUrl: string]: PageInfo;
 }
 
-let prismaPromise: Promise<import("../generated/prisma/client").PrismaClient> | null =
-  null;
+export const DEFAULT_CRAWL_LIMIT = 100;
+export const MAX_CRAWL_LIMIT = 1000;
 
-async function getPrismaClient() {
-  if (!prismaPromise) {
-    prismaPromise = import("../lib/prisma").then((mod) => mod.prisma);
-  }
-  return prismaPromise;
+export function validLimit(limit: unknown): limit is number {
+  return typeof limit === "number" && Number.isInteger(limit) && limit > 0 && limit <= MAX_CRAWL_LIMIT;
 }
 
 export function normalizeURL(url: string): string {
   const urlObj = new URL(url);
-  const hostPath = `${urlObj.hostname}${urlObj.pathname}`;
-  if (hostPath.length > 0 && hostPath.endsWith("/")) {
-    return hostPath.slice(0, -1);
-  }
-  return hostPath;
+  return urlObj.host + urlObj.pathname.replace(/\/$/, "") + urlObj.search;
 }
 
 export async function getPageTitle(htmlBody: string): Promise<string> {
@@ -36,134 +31,133 @@ export async function getPageTitle(htmlBody: string): Promise<string> {
       },
     })
     .transform(htmlBody);
-  return title.trim() || "Untitled";
+  return decodeHTML(title).trim() || "Untitled";
+}
+
+export function webURL(input: string, base?: string): URL | null {
+  const url = URL.parse(input, base);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    return null;
+  }
+  url.hash = "";
+  return url;
 }
 
 export async function getURLsFromHTML(htmlBody: string, baseURL: string) {
   const urls: string[] = [];
-  // Ensure baseURL doesn't end with a slash for proper concatenation
-  const base = baseURL.endsWith("/") ? baseURL.slice(0, -1) : baseURL;
   new HTMLRewriter()
-    .on("a", {
+    .on("a[href]", {
       element(el) {
-        let href = el.getAttribute("href");
-        if (href) {
-          href = href.trim();
-          if (href.length === 0 || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('mailto:') || href.startsWith('tel:')) {
-            return;
-          }
-          if (href[0] === "/") {
-            if (href.length > 1 && href.endsWith("/")) {
-              href = href.slice(0, -1);
-            }
-            try {
-              const urlObj = new URL(href, base);
-              urls.push(urlObj.href);
-            } catch (e) {}
-          } else {
-            if (href.length > 1 && href.endsWith("/")) {
-              href = href.slice(0, -1);
-            }
-            try {
-              const urlObj = new URL(href);
-              urls.push(urlObj.href);
-            } catch (e) {}
-          }
-        }
+        const href = decodeHTMLAttribute(el.getAttribute("href") ?? "").trim();
+        if (!href || href.startsWith("#")) return;
+        const url = webURL(href, baseURL);
+        if (url) urls.push(url.href);
       },
     })
     .transform(htmlBody);
-
   return urls;
+}
+
+const MAX_HTML_BYTES = 5 * 1024 * 1024;
+
+async function fetchPage(start: URL) {
+  const signal = AbortSignal.timeout(15_000);
+  let url = start;
+  try {
+    for (let redirects = 0; redirects <= 5; redirects++) {
+      const response = await fetch(url, { signal, redirect: "manual" });
+      const location = response.headers.get("location");
+      if (location && [301, 302, 303, 307, 308].includes(response.status)) {
+        await response.body?.cancel();
+        const target = webURL(location, url.href);
+        if (!target || target.origin !== start.origin) return;
+        url = target;
+        continue;
+      }
+
+      const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+      if (!response.ok || type !== "text/html" || !response.body) {
+        await response.body?.cancel();
+        return;
+      }
+
+      const decoder = new TextDecoder();
+      let html = "";
+      let bytes = 0;
+      for await (const chunk of response.body) {
+        bytes += chunk.byteLength;
+        if (bytes > MAX_HTML_BYTES) return;
+        html += decoder.decode(chunk, { stream: true });
+      }
+      html += decoder.decode();
+      return {
+        url: url.href,
+        title: await getPageTitle(html),
+        links: await getURLsFromHTML(html, url.href),
+      };
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    console.warn("Could not fetch page", url.origin, error instanceof Error ? error.message : error);
+  }
 }
 
 export async function crawlPage(
   baseURL: string,
   currentURL: string,
   pages: SearchIndex,
-  limit: number = 100
+  limit = DEFAULT_CRAWL_LIMIT,
 ): Promise<SearchIndex> {
-  const prisma = await getPrismaClient();
-  const queue = [currentURL];
+  const base = webURL(baseURL);
+  const start = webURL(currentURL);
+  if (!base || !start || start.origin !== base.origin || !validLimit(limit)) {
+    throw new Error("Invalid crawl URL or page limit");
+  }
 
-  while (queue.length > 0 && Object.keys(pages).length < limit) {
-    const currentLevel = [...queue];
-    queue.length = 0;
-    await Promise.all(
-      currentLevel.map(async (current) => {
-        if (Object.keys(pages).length >= limit) {
-          return;
-        }
-        const baseURLObj = new URL(baseURL);
-        const currentURLObj = new URL(current);
-        if (!currentURLObj.hostname.includes(baseURLObj.hostname) && !baseURLObj.hostname.includes(currentURLObj.hostname)) {
-          return;
-        }
-        const normalizedCurrentURL = normalizeURL(current);
-        if (pages[normalizedCurrentURL]) {
-          pages[normalizedCurrentURL].count++;
-          return;
-        }
-        
-        const existing = await prisma.crawledPage.findUnique({
-          where: { url: current },
-        });
-        if (existing) {
-          console.log(`Skipping ${current} - already in database`);
-          return;
-        }
-        
-        try {
-          const res = await fetch(current, { redirect: "follow" });
-          if (res.status >= 400) {
-            return;
-          }
-          const contentType = res.headers.get("content-type");
-          if (!contentType || !contentType.includes("text/html")) {
-            return;
-          }
-          const htmlBody = await res.text();
-          const title = await getPageTitle(htmlBody);
-          console.log(
-            `Crawled: ${current} - "${title}" (${Object.keys(pages).length}/${limit} pages)`
-          );
+  // Reserve slots before fetching so a wide frontier cannot exceed the limit.
+  const queue: URL[] = [];
+  const counts = new Map<string, number>();
+  const maxAttempts = Math.max(10, limit * 3);
+  function enqueue(url: URL) {
+    const key = normalizeURL(url.href);
+    if (Object.hasOwn(pages, key)) {
+      pages[key]!.count++;
+    } else if (counts.has(key)) {
+      counts.set(key, counts.get(key)! + 1);
+    } else if (queue.length < maxAttempts) {
+      counts.set(key, 1);
+      queue.push(url);
+    }
+  }
 
-          pages[normalizedCurrentURL] = {
-            url: current,
-            title: title,
-            count: 1,
-          };
-
-          await prisma.crawledPage.create({
-            data: {
-              url: current,
-              siteUrl: baseURL,
-              title: title,
-            },
-          });
-
-          let base = baseURL;
-          if (base.length > 1 && base.endsWith("/")) {
-            base = base.slice(0, -1);
-          }
-          const nextUrls = await getURLsFromHTML(htmlBody, base);
-          for (const nextUrl of nextUrls) {
-            const normalizedNext = normalizeURL(nextUrl);
-            if (!pages[normalizedNext]) {
-              queue.push(nextUrl);
-            }
-          }
-        } catch (e) {
-          console.error(`Error crawling ${current}:`, e);
-        }
-      })
-    );
+  enqueue(start);
+  let remaining = limit - Object.keys(pages).length;
+  let cursor = 0;
+  while (cursor < queue.length && remaining > 0) {
+    const batch = queue.slice(cursor, cursor + Math.min(4, remaining));
+    cursor += batch.length;
+    const results = await Promise.all(batch.map(fetchPage));
+    for (const [index, result] of results.entries()) {
+      if (!result) continue;
+      const key = normalizeURL(result.url);
+      const count = counts.get(normalizeURL(batch[index]!.href))!;
+      if (Object.hasOwn(pages, key)) {
+        pages[key]!.count += count;
+        continue;
+      }
+      pages[key] = { url: result.url, title: result.title, count };
+      remaining--;
+      for (const link of result.links) {
+        const next = new URL(link);
+        if (next.origin === base.origin) enqueue(next);
+      }
+    }
   }
   return pages;
 }
 
 export function getTitleMapping(pages: SearchIndex): Record<string, string> {
-  const mapping: Record<string, string> = {};
+  const mapping: Record<string, string> = Object.create(null);
   for (const page of Object.values(pages)) {
     mapping[page.title] = page.url;
   }
@@ -182,9 +176,4 @@ export function searchPages(pages: SearchIndex, query: string): PageInfo[] {
       if (b.count !== a.count) return b.count - a.count;
       return a.title.localeCompare(b.title);
     });
-}
-
-export async function disconnectDB() {
-  const prisma = await getPrismaClient();
-  await prisma.$disconnect();
 }

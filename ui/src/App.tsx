@@ -1,98 +1,87 @@
+import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { useState } from "react";
 import Crawl from "../components/crawl";
-import { useQuery } from "@tanstack/react-query";
+import { listSites, search } from "./api";
 
 export default function App() {
   const [term, setTerm] = useState("");
-  const [result, setResult] = useState<
-    | {
-        id: string;
-        url: string;
-        title: string;
-        siteUrl: string;
-        createdAt: string;
-      }[]
-    | null
-  >(null);
-  function handleSearch() {
-    fetch("http://localhost:3000/search?q=" + term)
-      .then((res) => res.json())
-      .then((data) => {
-        setResult(data);
-      });
-  }
-
-  const { data: crawled, isLoading } = useQuery({
-    queryKey: ["crawled"],
-    queryFn: async () => {
-      const res = await fetch("http://localhost:3000/done");
-      const data = await res.json();
-      console.log(data);
-      return data.data;
-    },
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const sites = useQuery({
+    queryKey: ["sites"],
+    queryFn: listSites,
+    retry: false,
+  });
+  const results = useQuery({
+    queryKey: ["search", query, page],
+    queryFn: ({ signal }) => search(query, page, signal),
+    enabled: !!query,
+    retry: false,
   });
 
   return (
-    <div className="bg-white flex w-screen h-screen">
-      <div className="w-[40vw] h-full border-neutral-300 py-4 pl-2 pr-1 flex flex-col items-center justify-start">
-        <h2 className="text-2xl font-bold text-center mb-2 ">Crawler</h2>
+    <main className="mx-auto grid max-w-6xl gap-8 px-5 py-8 text-neutral-900 md:grid-cols-[minmax(18rem,2fr)_3fr] md:gap-12 md:py-12">
+      <aside className="min-w-0">
+        <h1 className="mb-6 text-2xl font-bold">Web Crawler</h1>
         <Crawl />
-        <ul className="w-full h-fit p-2 border border-neutral-300 rounded-xl mt-2">
-          {isLoading && <span className="text-sm">Loading...</span>}
-          {crawled &&
-            crawled.map((item: any) => (
-              <li className="text-sm" key={item.id}>
-                {item.url}
-              </li>
-            ))}
+        <h2 className="mt-8 mb-2 text-sm font-semibold">Crawled sites</h2>
+        {sites.isLoading && <p role="status">Loading sites…</p>}
+        {sites.error && <p role="alert" className="text-sm text-red-700">{sites.error.message}</p>}
+        {sites.data?.length === 0 && <p className="text-sm text-neutral-500">No sites indexed yet.</p>}
+        <ul className="max-h-48 overflow-auto divide-y divide-neutral-200 md:max-h-[60vh]">
+          {sites.data?.map((site) => (
+            <li className="py-2 text-sm break-all text-neutral-600" key={site.id}>{site.url}</li>
+          ))}
         </ul>
-      </div>
-      <div className="py-2 flex flex-col gap-2 pl-1 pr-2 h-full w-[60vw]">
+      </aside>
+      <section className="min-w-0" aria-label="Title search">
         <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSearch();
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const next = term.trim();
+            if (next === query && page === 1) void results.refetch();
+            setQuery(next);
+            setPage(1);
           }}
-          className="flex gap-3 border border-neutral-300 px-4 py-2 rounded-full items-center justify-center">
+          className="flex items-center gap-3 rounded-full border border-neutral-300 px-4 py-3 focus-within:border-neutral-600">
           <input
-            type="text"
+            type="search"
+            aria-label="Search page titles"
             value={term}
-            onChange={(e) => setTerm(e.target.value)}
-            placeholder="Search..."
-            className="w-full outline-none"
+            onChange={(event) => setTerm(event.target.value)}
+            placeholder="Search page titles"
+            className="min-w-0 flex-1 outline-none"
           />
-          <button type="submit">
-            <Search className="w-5 h-5 text-neutral-500 hover:text-neutral-600 cursor-pointer" />
+          <button type="submit" aria-label="Search" disabled={!term.trim()} className="cursor-pointer disabled:opacity-50">
+            <Search className="size-5" />
           </button>
         </form>
-
-        <div className="overflow-y-scroll border border-neutral-300 rounded-xl overflow-x-hidden h-full">
-          {result &&
-            result.length > 0 &&
-            result.map((item) => (
-              <a
-                key={item.id}
-                href={item.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-4 border-b border-neutral-300 last:border-b-0 hover:bg-neutral-50 transition-color -fulls flex flex-col">
-                <h3 className="font-semibold text-neutral-900">{item.title}</h3>
-                <div className="flex gap-1">
-                  <img
-                    src={`https://www.google.com/s2/favicons?domain=${
-                      new URL(item.url).hostname
-                    }`}
-                    className="h-5"
-                  />
-                  <p className="text-sm text-neutral-600 truncate">
-                    {item.url}
-                  </p>
-                </div>
-              </a>
-            ))}
+        <div className="mt-5 text-sm text-neutral-600" aria-live="polite">
+          {!query && <p>Search the titles of pages from all crawled sites.</p>}
+          {results.isLoading && <p>Searching…</p>}
+          {results.error && <p role="alert" className="text-red-700">{results.error.message}</p>}
+          {results.data?.pages.length === 0 && <p>No results for “{query}”.</p>}
         </div>
-      </div>
-    </div>
+        <ul className="divide-y divide-neutral-200">
+          {results.data?.pages.map((item) => (
+            <li key={item.id}>
+              <a href={item.url} target="_blank" rel="noopener noreferrer" className="block py-4 hover:underline">
+                <h2 className="font-semibold wrap-anywhere">{item.title}</h2>
+                <p className="truncate text-sm text-neutral-600">{item.url}</p>
+              </a>
+            </li>
+          ))}
+        </ul>
+        {results.data && (page > 1 || results.data.hasMore) && (
+          <nav className="mt-4 flex items-center justify-between text-sm" aria-label="Search pages">
+            <button disabled={page === 1} onClick={() => setPage(page - 1)} className="cursor-pointer disabled:opacity-40">Previous</button>
+            Page {page}
+            <button disabled={!results.data.hasMore} onClick={() => setPage(page + 1)} className="cursor-pointer disabled:opacity-40">Next</button>
+          </nav>
+        )}
+      </section>
+    </main>
   );
 }
