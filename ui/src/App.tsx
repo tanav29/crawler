@@ -38,7 +38,7 @@ export default function App() {
   });
 
   return (
-    <main className="mx-auto grid max-w-6xl gap-8 text-neutral-900 md:grid-cols-[minmax(18rem,2fr)_3fr] overflow-clip h-full">
+    <main className="mx-auto h-screen overflow-hidden grid max-w-6xl gap-8 text-neutral-900 md:grid-cols-[minmax(18rem,2fr)_3fr]">
       <aside className="min-w-0 px-5 py-8">
         <h1 className="mb-6 text-2xl font-bold">Web Crawler</h1>
         <Crawl />
@@ -96,7 +96,7 @@ export default function App() {
         </ul>
         {removeSite.error && <p role="alert" className="mt-2 text-sm text-red-700">{removeSite.error.message}</p>}
       </aside>
-      <section className="min-w-0 py-3 h-fit overflow-y-auto" aria-label="Title search">
+      <section className="min-w-0 py-3 h-full overflow-y-scroll" aria-label="Title search">
         <form
           role="search"
           onSubmit={(event) => {
