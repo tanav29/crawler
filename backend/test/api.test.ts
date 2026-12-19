@@ -37,6 +37,28 @@ function crawl(body: unknown) {
   });
 }
 
+test("lists a site's pages and deletes the site and its pages", async () => {
+  const site = await prisma.crawledSite.create({
+    data: { url: "https://manage.example/", pages: { create: [
+      { url: "https://manage.example/a", title: "Manage test page" },
+      { url: "https://manage.example/b", title: "Another page" },
+    ] } },
+  });
+  const other = await prisma.crawledSite.create({
+    data: { url: "https://other.example/", pages: { create: { url: "https://other.example/a", title: "Manage test page" } } },
+  });
+  const pages = await app.request(`/sites/${site.id}/pages`);
+  expect(pages.status).toBe(200);
+  expect(await pages.json()).toMatchObject({ data: [
+    { url: "https://manage.example/b" }, { url: "https://manage.example/a" },
+  ] });
+  expect((await app.request(`/sites/${site.id}`, { method: "DELETE" })).status).toBe(200);
+  expect((await app.request(`/sites/${site.id}/pages`)).status).toBe(404);
+  expect((await app.request(`/sites/${site.id}`, { method: "DELETE" })).status).toBe(404);
+  expect(await (await app.request("/search?q=Manage%20test%20page")).json()).toMatchObject([{ url: "https://other.example/a" }]);
+  await prisma.crawledSite.delete({ where: { id: other.id } });
+});
+
 test("invalid URLs, limits and search parameters return client errors", async () => {
   const url = "https://example.org/";
   const plain = await app.request("/crawl", { method: "POST", body: JSON.stringify({ url }) });

@@ -16,6 +16,15 @@ export async function listSites() {
   return data.data;
 }
 
+export async function listSitePages(id: string, signal: AbortSignal) {
+  const { data } = await request<{ data: Page[] }>(`/sites/${encodeURIComponent(id)}/pages`, { signal });
+  return data.data;
+}
+
+export async function deleteSite(id: string) {
+  await request(`/sites/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export async function crawlSite(url: string, onProgress: (count: number) => void) {
   const response = await fetch("/api/crawl", {
     method: "POST",

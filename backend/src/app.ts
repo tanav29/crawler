@@ -86,5 +86,18 @@ export function createApp(prisma: PrismaClient) {
   });
 
   app.get("/done", async (c) => c.json({ data: await listSites(prisma) }));
+  app.get("/sites/:id/pages", async (c) => {
+    const site = await prisma.crawledSite.findUnique({
+      where: { id: c.req.param("id") },
+      include: { pages: { orderBy: [{ title: "asc" }, { url: "asc" }] } },
+    });
+    if (!site) return c.json({ error: "Site not found" }, 404);
+    return c.json({ data: site.pages });
+  });
+  app.delete("/sites/:id", async (c) => {
+    const result = await prisma.crawledSite.deleteMany({ where: { id: c.req.param("id") } });
+    if (!result.count) return c.json({ error: "Site not found" }, 404);
+    return c.json({ success: true });
+  });
   return app;
 }

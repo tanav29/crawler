@@ -1,13 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { useState } from "react";
 import Crawl from "../components/crawl";
-import { listSites, search } from "./api";
+import { deleteSite, listSitePages, listSites, search } from "./api";
 
 export default function App() {
   const [term, setTerm] = useState("");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
+  const [selectedSite, setSelectedSite] = useState<string | null>(null);
+  const client = useQueryClient();
   const sites = useQuery({
     queryKey: ["sites"],
     queryFn: listSites,
@@ -18,6 +20,21 @@ export default function App() {
     queryFn: ({ signal }) => search(query, page, signal),
     enabled: !!query,
     retry: false,
+  });
+  const sitePages = useQuery({
+    queryKey: ["site-pages", selectedSite],
+    queryFn: ({ signal }) => listSitePages(selectedSite!, signal),
+    enabled: !!selectedSite,
+    retry: false,
+  });
+  const removeSite = useMutation({
+    mutationFn: deleteSite,
+    onSuccess: (_, id) => {
+      if (selectedSite === id) setSelectedSite(null);
+      client.removeQueries({ queryKey: ["site-pages", id] });
+      void client.invalidateQueries({ queryKey: ["sites"] });
+      void client.invalidateQueries({ queryKey: ["search"] });
+    },
   });
 
   return (
@@ -41,10 +58,43 @@ export default function App() {
               className="py-2 text-sm break-all text-neutral-600"
               key={site.id}
             >
-              {site.url}
+              <p>{site.url}</p>
+              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                <button type="button" aria-expanded={selectedSite === site.id}
+                  onClick={() => setSelectedSite(selectedSite === site.id ? null : site.id)}
+                  className="cursor-pointer font-medium text-blue-700 hover:underline">
+                  {selectedSite === site.id ? "Hide pages" : "View pages"}
+                </button>
+                <button type="button" disabled={removeSite.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Delete ${site.url} and all its indexed pages?`)) removeSite.mutate(site.id);
+                  }}
+                  className="cursor-pointer text-red-700 hover:underline disabled:opacity-50">
+                  {removeSite.isPending && removeSite.variables === site.id ? "Deleting…" : "Delete site"}
+                </button>
+              </div>
+              {selectedSite === site.id && (
+                <div className="mt-2 border-l-2 border-neutral-200 pl-3">
+                  {sitePages.isLoading && <p role="status">Loading pages…</p>}
+                  {sitePages.error && <p role="alert" className="text-red-700">{sitePages.error.message}</p>}
+                  {sitePages.data && <p className="mb-1 text-neutral-600">{sitePages.data.length} {sitePages.data.length === 1 ? "page" : "pages"}</p>}
+                  {sitePages.data?.length === 0 && <p>No pages indexed for this site.</p>}
+                  <ul className="space-y-2">
+                    {sitePages.data?.map((item) => (
+                      <li key={item.id}>
+                        <a href={item.url} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline">
+                          {item.title || item.url}
+                        </a>
+                        {item.title && <p className="text-xs text-neutral-600">{item.url}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </li>
           ))}
         </ul>
+        {removeSite.error && <p role="alert" className="mt-2 text-sm text-red-700">{removeSite.error.message}</p>}
       </aside>
       <section className="min-w-0 py-3 h-fit overflow-y-auto" aria-label="Title search">
         <form

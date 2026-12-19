@@ -13,6 +13,7 @@ export default function Crawl() {
       setUrl("");
       void client.invalidateQueries({ queryKey: ["sites"] });
       void client.invalidateQueries({ queryKey: ["search"] });
+      void client.invalidateQueries({ queryKey: ["site-pages"] });
     },
   });
 
